@@ -25,7 +25,9 @@
 #include <utility>
 #include <vector>
 
+#include "keyvi/dictionary/dictionary_types.h"
 #include "keyvi/index/index.h"
+#include "keyvi/index/internal/segment_merger_factory.h"
 #include "keyvi/index/read_only_index.h"
 
 #include "py_match_iterator.h"
@@ -193,4 +195,18 @@ void init_keyvi_index(const py::module_& module) {
           },
           py::arg("key"), py::arg("max_edit_distance"), py::arg("minimum_exact_prefix") = 2,
           "Fuzzy match for a key allowing up to max_edit_distance Levenshtein distance.");
+
+  // index internal, used by keyvimerger.py for external merges of JSON2 index segments
+  using segment_merger_t = keyvi::dictionary::Json2DictionaryMerger;
+  py::class_<segment_merger_t>(module, "_Json2SegmentMerger",
+                               "Index internal: merges index segments to JSON2, JSON segments get migrated. "
+                               "Not for general use, use keyvi.compiler.JsonDictionaryMerger instead.",
+                               py::is_final())
+      .def(py::init([](const params_t& params) {
+             return ki::internal::SegmentMergerFactory::CreateJson2SegmentMerger(params);
+           }),
+           py::arg("params") = params_t())
+      .def("add", &segment_merger_t::Add, py::arg("filename"))
+      .def("merge", py::overload_cast<const std::string&>(&segment_merger_t::Merge), py::arg("filename"),
+           py::call_guard<py::gil_scoped_release>());
 }

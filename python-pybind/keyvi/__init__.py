@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sys
 
+# adds the JSON compiler factories to keyvi.compiler
+from keyvi import _json_compilers  # noqa: F401
 from keyvi._core import (
     CompressionAlgorithm as CompressionAlgorithm,
 )

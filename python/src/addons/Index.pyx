@@ -13,6 +13,25 @@
         if isinstance(directory, unicode):
             directory = directory.encode('UTF-8')
 
+        # JSON2 index segments are not supported by these bindings: the keyvimerger of this package can not merge
+        # them, use the pybind bindings instead. Other values of segment_value_store are validated by the index.
+        for key, value in params.items():
+            if key in (b"segment_value_store", u"segment_value_store") and value in (b"json2", u"json2"):
+                raise ValueError("segment_value_store json2 is not supported by this version of keyvi, "
+                                 "it requires the pybind bindings")
+
+        # an index with JSON2 segments (written by the pybind bindings) can not be opened for writing
+        toc_file = os.path.join(directory, b"index.toc")
+        if os.path.isfile(toc_file):
+            with open(toc_file, "rb") as toc:
+                segments = json.load(toc).get("files", [])
+            for segment in segments:
+                segment_file = os.path.join(directory, segment.encode("utf-8"))
+                # 8: value store type JSON2
+                if int(Dictionary(segment_file).statistics()["General"]["value_store_type"]) == 8:
+                    raise ValueError("index segment %s uses JSON2 which is not supported by this version of keyvi, "
+                                     "it requires the pybind bindings" % (segment,))
+
         # inject a keyvimerger shipped with the package if not set from outside
         if not b"keyvimerger_bin" in params:
             params[b"keyvimerger_bin"] = get_interpreter_executable() + b" " + os.path.join(get_package_root(), b"_pycore" , b"keyvimerger.py")

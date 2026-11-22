@@ -19,10 +19,16 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
+#include "keyvi/dictionary/dictionary_properties.h"
 #include "keyvi/dictionary/dictionary_types.h"
+#include "keyvi/dictionary/json_formats.h"
 
 namespace py = pybind11;
 namespace kd = keyvi::dictionary;
@@ -43,6 +49,113 @@ inline void py_compile(Compiler* c, std::function<void(const size_t a, const siz
   py::gil_scoped_release release_gil;
   c->Compile(progress_compiler_callback, user_data);
 }
+
+/**
+ * Merger for JSON dictionaries in any JSON format, the format is determined by the inputs.
+ *
+ * The concrete merger is created on the first Add, all inputs must have the same format.
+ */
+template <typename Formats>
+class JsonFormatDictionaryMerger;
+
+template <kd::fsa::internal::value_store_t... Types>
+class JsonFormatDictionaryMerger<kd::JsonFormatList<Types...>> final {
+ public:
+  JsonFormatDictionaryMerger() : JsonFormatDictionaryMerger(keyvi::util::parameters_t()) {}
+
+  // value_store does not apply (the format is determined by the inputs), it is ignored
+  explicit JsonFormatDictionaryMerger(const keyvi::util::parameters_t& params) : params_(params) {}
+
+  void Add(const std::string& filename) {
+    const kd::fsa::internal::value_store_t type = kd::DictionaryProperties::FromFile(filename).GetValueStoreType();
+    if (std::holds_alternative<std::monostate>(merger_)) {
+      Create(type);
+      try {
+        Visit([&filename](auto& merger) { merger.Add(filename); });
+      } catch (...) {
+        // the format is only set by a successful Add, a failing input does not determine the format
+        merger_.template emplace<std::monostate>();
+        throw;
+      }
+      return;
+    }
+    if (type != type_) {
+      throw std::invalid_argument("Dictionaries must have the same type.");
+    }
+    Visit([&filename](auto& merger) { merger.Add(filename); });
+  }
+
+  void Merge() {
+    CreateIfNeeded();
+    Visit([](auto& merger) { merger.Merge(); });
+  }
+
+  void Merge(const std::string& filename) {
+    CreateIfNeeded();
+    Visit([&filename](auto& merger) { merger.Merge(filename); });
+  }
+
+  void SetManifest(const std::string& manifest) {
+    // can be called before the 1st Add
+    manifest_ = manifest;
+    Visit([&manifest](auto& merger) { merger.SetManifest(manifest); });
+  }
+
+  void WriteToFile(const std::string& filename) {
+    if (std::holds_alternative<std::monostate>(merger_)) {
+      throw kd::merger_exception("not merged yet");
+    }
+    Visit([&filename](auto& merger) { merger.WriteToFile(filename); });
+  }
+
+  /** The format of the inputs, None before the 1st Add */
+  std::optional<std::string> GetValueStore() const {
+    if (std::holds_alternative<std::monostate>(merger_)) {
+      return std::nullopt;
+    }
+    return kd::JsonFormatName(type_);
+  }
+
+ private:
+  keyvi::util::parameters_t params_;
+  std::optional<std::string> manifest_;
+  kd::fsa::internal::value_store_t type_ = kd::kDefaultJsonFormat;
+  std::variant<std::monostate, kd::DictionaryMerger<Types>...> merger_;
+
+  void Create(const kd::fsa::internal::value_store_t type) {
+    const bool created =
+        ((type == Types ? (merger_.template emplace<kd::DictionaryMerger<Types>>(params_), true) : false) || ...);
+    if (!created) {
+      throw std::invalid_argument("Dictionaries must have the same type.");
+    }
+    type_ = type;
+    if (manifest_) {
+      Visit([this](auto& merger) { merger.SetManifest(*manifest_); });
+    }
+  }
+
+  void CreateIfNeeded() {
+    if (std::holds_alternative<std::monostate>(merger_)) {
+      Create(kd::kDefaultJsonFormat);
+    }
+  }
+
+  template <typename F>
+  void Visit(F&& f) {
+    std::visit(
+        [&f](auto& merger) {
+          if constexpr (!std::is_same_v<std::decay_t<decltype(merger)>, std::monostate>) {
+            f(merger);
+          }
+        },
+        merger_);
+  }
+};
+
+using PyJsonDictionaryMerger = JsonFormatDictionaryMerger<kd::JsonFormats>;
+
+template <kd::fsa::internal::value_store_t... Types>
+void BindJsonDictionaryCompilers(const py::module_& module, kd::JsonFormatList<Types...>);
 
 void init_keyvi_dictionary_compilers(const py::module_& module) {
 #define PARAMS_COMMON                                                                             \
@@ -152,10 +265,9 @@ void init_keyvi_dictionary_compilers(const py::module_& module) {
                   "- ``vector_size`` (int): Number of dimensions per vector (default: 10).\n");
   CREATE_COMPILER(kd::IntDictionaryCompiler, "IntDictionaryCompiler",
                   "Compiler for creating a dictionary with integer values." PARAMS_COMMON);
-  CREATE_COMPILER(kd::JsonDictionaryCompiler, "JsonDictionaryCompiler",
-                  "Compiler for creating a dictionary with JSON values." PARAMS_COMMON PARAMS_COMPRESSION
-                  "- ``floating_point_precision`` (str): Set to ``'single'`` for 32-bit floats "
-                  "(default: double precision).\n");
+  // JsonDictionaryCompiler and SecondaryKeyJsonDictionaryCompiler: one class per JSON format, the public classes
+  // are factories in python (keyvi/_json_compilers.py)
+  BindJsonDictionaryCompilers(module, kd::JsonFormats());
   CREATE_KEY_ONLY_COMPILER(kd::KeyOnlyDictionaryCompiler, "KeyOnlyDictionaryCompiler");
   CREATE_COMPILER(kd::StringDictionaryCompiler, "StringDictionaryCompiler",
                   "Compiler for creating a dictionary with string values." PARAMS_COMMON);
@@ -167,11 +279,6 @@ void init_keyvi_dictionary_compilers(const py::module_& module) {
       "- ``vector_size`` (int): Number of dimensions per vector (default: 10).\n");
   CREATE_SK_COMPILER(kd::SecondaryKeyIntDictionaryCompiler, "SecondaryKeyIntDictionaryCompiler",
                      "Compiler for creating a secondary key dictionary with integer values." PARAMS_COMMON);
-  CREATE_SK_COMPILER(
-      kd::SecondaryKeyJsonDictionaryCompiler, "SecondaryKeyJsonDictionaryCompiler",
-      "Compiler for creating a secondary key dictionary with JSON values." PARAMS_COMMON PARAMS_COMPRESSION
-      "- ``floating_point_precision`` (str): Set to ``'single'`` for 32-bit floats "
-      "(default: double precision).\n");
   CREATE_SK_COMPILER(kd::SecondaryKeyKeyOnlyDictionaryCompiler, "SecondaryKeyKeyOnlyDictionaryCompiler",
                      "Compiler for creating a secondary key dictionary with keys only (no values)." PARAMS_COMMON);
   CREATE_SK_COMPILER(kd::SecondaryKeyStringDictionaryCompiler, "SecondaryKeyStringDictionaryCompiler",
@@ -180,8 +287,12 @@ void init_keyvi_dictionary_compilers(const py::module_& module) {
                 "Merger for combining multiple completion dictionaries into one." PARAMS_MERGER_COMMON);
   CREATE_MERGER(kd::IntDictionaryMerger, "IntDictionaryMerger",
                 "Merger for combining multiple integer dictionaries into one." PARAMS_MERGER_COMMON);
-  CREATE_MERGER(kd::JsonDictionaryMerger, "JsonDictionaryMerger",
-                "Merger for combining multiple JSON dictionaries into one." PARAMS_MERGER_COMMON);
+  CREATE_MERGER(PyJsonDictionaryMerger, "JsonDictionaryMerger",
+                "Merger for combining multiple JSON dictionaries into one. All inputs must have the same format "
+                "(``value_store``), the merged dictionary has the format of the inputs." PARAMS_MERGER_COMMON)
+  py::reinterpret_borrow<py::class_<PyJsonDictionaryMerger>>(module.attr("JsonDictionaryMerger"))
+      .def_property_readonly("value_store", &PyJsonDictionaryMerger::GetValueStore,
+                             "The format of the inputs (e.g. ``'json2'``), ``None`` before the first ``add``.");
   CREATE_MERGER(kd::KeyOnlyDictionaryMerger, "KeyOnlyDictionaryMerger",
                 "Merger for combining multiple key-only dictionaries into one." PARAMS_MERGER_COMMON);
   CREATE_MERGER(kd::StringDictionaryMerger, "StringDictionaryMerger",
@@ -197,9 +308,91 @@ void init_keyvi_dictionary_compilers(const py::module_& module) {
            "Signal that no more keys will be added.")
       .def("write_to_file", &kd::KeyOnlyDictionaryGenerator::WriteToFile, py::arg("filename"),
            py::call_guard<py::gil_scoped_release>(), "Write the dictionary to a file.");
+}
+
+#define PARAMS_JSON                                                                                           \
+  "- ``value_store`` (str): Format of the values: ``'json'`` (default) or ``'json2'``. ``'json2'`` is "       \
+  "smaller and requires a newer keyvi version to read, it compresses every value (``compression_threshold`` " \
+  "does not apply).\n"                                                                                        \
+  "- ``floating_point_precision`` (str): Set to ``'single'`` for 32-bit floats (default: double precision).\n"
+
+#define PARAMS_NO_SUBCLASSING "\nThe compiler can not be subclassed, wrap it instead.\n"
+
+/**
+ * Binds the compilers for the JSON format Type as hidden classes, e.g. _JsonDictionaryCompiler_json2.
+ *
+ * The format is chosen on construction by the python factories, so there is no dispatch per call.
+ */
+template <kd::fsa::internal::value_store_t Type>
+void BindJsonDictionaryCompiler(const py::module_& module, py::dict* compilers, py::dict* secondary_key_compilers) {
+  const char* format = kd::JsonFormat<Type>::kName;
+  // the format must match the class, also if a hidden class is used directly
+  auto check_params = [format](const keyvi::util::parameters_t& params) {
+    if (kd::JsonFormatFromParams(params) != Type) {
+      throw std::invalid_argument(std::string(kd::VALUE_STORE_KEY) + " does not match " + format);
+    }
+  };
+
+  {
+    using compiler = kd::DictionaryCompiler<Type>;
+    static const std::string name = std::string("_JsonDictionaryCompiler_") + format;
+    auto cls =
+        py::class_<compiler>(module, name.c_str(),
+                             "Compiler for creating a dictionary with JSON values." PARAMS_COMMON PARAMS_COMPRESSION
+                                 PARAMS_JSON PARAMS_NO_SUBCLASSING,
+                             py::is_final())
+            .def(py::init([check_params](const keyvi::util::parameters_t& params) {
+                   check_params(params);
+                   return std::make_unique<compiler>(params);
+                 }),
+                 py::arg("params") = keyvi::util::parameters_t(), "Create a compiler with the given parameters.")
+                CREATE_COMPILER_COMMON(compiler)
+            .def("add", &compiler::Add, py::arg("key"), py::arg("value"), "Add a key-value pair.")
+            .def("Add", &compiler::Add, py::arg("key"), py::arg("value"))
+            .def_property_readonly(
+                "value_store", [format](const compiler&) { return format; }, "The format of the values.");
+    (*compilers)[format] = cls;
+  }
+
+  {
+    using compiler = kd::SecondaryKeyDictionaryCompiler<Type>;
+    static const std::string name = std::string("_SecondaryKeyJsonDictionaryCompiler_") + format;
+    auto cls = py::class_<compiler>(
+                   module, name.c_str(),
+                   "Compiler for creating a secondary key dictionary with JSON values." PARAMS_COMMON PARAMS_COMPRESSION
+                       PARAMS_JSON PARAMS_NO_SUBCLASSING,
+                   py::is_final())
+                   .def(py::init([check_params](const std::vector<std::string>& secondary_key_names,
+                                                const keyvi::util::parameters_t& params) {
+                          check_params(params);
+                          return std::make_unique<compiler>(secondary_key_names, params);
+                        }),
+                        py::arg("secondary_key_names"), py::arg("params") = keyvi::util::parameters_t(),
+                        "Create a compiler with the given secondary key names and parameters.")
+                       CREATE_COMPILER_COMMON(compiler)
+                   .def("add", &compiler::Add, "Add a key-value pair with secondary keys.")
+                   .def_property_readonly(
+                       "value_store", [format](const compiler&) { return format; }, "The format of the values.");
+    (*secondary_key_compilers)[format] = cls;
+  }
+}
+
+template <kd::fsa::internal::value_store_t... Types>
+void BindJsonDictionaryCompilers(const py::module_& module, kd::JsonFormatList<Types...>) {
+  py::dict compilers;
+  py::dict secondary_key_compilers;
+  (BindJsonDictionaryCompiler<Types>(module, &compilers, &secondary_key_compilers), ...);
+
+  // used by the factories keyvi.compiler.JsonDictionaryCompiler and keyvi.compiler.SecondaryKeyJsonDictionaryCompiler
+  py::module_ m = module;
+  m.attr("_json_dictionary_compilers") = compilers;
+  m.attr("_secondary_key_json_dictionary_compilers") = secondary_key_compilers;
+  m.attr("_default_json_format") = kd::JsonFormatName(kd::kDefaultJsonFormat);
+}
 
 #undef CREATE_COMPILER
 #undef PARAMS_COMMON
 #undef PARAMS_COMPRESSION
 #undef PARAMS_MERGER_COMMON
-}
+#undef PARAMS_JSON
+#undef PARAMS_NO_SUBCLASSING

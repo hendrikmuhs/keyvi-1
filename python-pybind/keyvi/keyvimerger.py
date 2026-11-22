@@ -19,9 +19,10 @@ limitations under the License.
 from __future__ import annotations
 
 import sys
-from argparse import ArgumentParser
+from argparse import SUPPRESS, ArgumentParser
 
 import keyvi.compiler
+import keyvi.index
 
 if __name__ == "__main__":
     argument_parser = ArgumentParser(description="keyvi")
@@ -42,6 +43,13 @@ if __name__ == "__main__":
         type=lambda kv: kv.split("="),
         help="An option; format is -p xxx=yyy",
     )
+    # index internal: merge index segments to JSON2, JSON segments get migrated
+    argument_parser.add_argument(
+        "--index-json2-segments",
+        action="store_true",
+        dest="index_json2_segments",
+        help=SUPPRESS,
+    )
 
     args = argument_parser.parse_args()
 
@@ -51,7 +59,10 @@ if __name__ == "__main__":
         if args.memory_limit:
             params["memory_limit"] = args.memory_limit
 
-        merger = keyvi.compiler.JsonDictionaryMerger(params)
+        if args.index_json2_segments:
+            merger = keyvi.index._Json2SegmentMerger(params)
+        else:
+            merger = keyvi.compiler.JsonDictionaryMerger(params)
         for f in args.input_file:
             merger.add(f)
 
