@@ -23,8 +23,11 @@
  *      Author: hendrik
  */
 
+#include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -41,8 +44,10 @@
 #include <boost/program_options/variables_map.hpp>
 #include <boost/range/iterator_range_core.hpp>
 
+#include "keyvi/dictionary/dictionary_properties.h"
 #include "keyvi/dictionary/dictionary_types.h"
 #include "keyvi/dictionary/fsa/internal/constants.h"
+#include "keyvi/dictionary/json_formats.h"
 #include "keyvi/index/constants.h"
 #include "keyvi/index/internal/segment_merger_factory.h"
 #include "keyvi/util/configuration.h"
@@ -62,7 +67,77 @@ keyvi::util::parameters_t extract_parameters(const boost::program_options::varia
   return ret;
 }
 
-int main(int argc, char** argv) {
+template <typename MergerT>
+void Merge(MergerT* merger, const std::vector<std::string>& inputs, const std::string& output_file) {
+  for (const auto& f : inputs) {
+    merger->Add(f);
+  }
+  merger->Merge(output_file);
+}
+
+/** Merges the inputs with the merger for Type, if the inputs have this type. */
+template <keyvi::dictionary::fsa::internal::value_store_t Type>
+bool MergeIfType(const keyvi::dictionary::fsa::internal::value_store_t type, const std::vector<std::string>& inputs,
+                 const keyvi::util::parameters_t& params, const std::string& output_file) {
+  if (type != Type) {
+    return false;
+  }
+  keyvi::dictionary::DictionaryMerger<Type> merger(params);
+  Merge(&merger, inputs, output_file);
+  return true;
+}
+
+/** Returns the name of the JSON format of type, empty if type is not a JSON format. */
+std::optional<std::string> JsonFormatNameOf(const keyvi::dictionary::fsa::internal::value_store_t type) {
+  try {
+    return keyvi::dictionary::JsonFormatName(type);
+  } catch (const std::invalid_argument&) {
+    return std::nullopt;
+  }
+}
+
+/** The name of the JSON format of type for error messages. */
+std::string JsonFormatDescription(const keyvi::dictionary::fsa::internal::value_store_t type) {
+  return JsonFormatNameOf(type).value_or("not a JSON dictionary (value store type " +
+                                         std::to_string(static_cast<int>(type)) + ")");
+}
+
+/** Returns the JSON format of the inputs, throws if the inputs are not JSON dictionaries of the same format. */
+keyvi::dictionary::fsa::internal::value_store_t JsonFormatOfInputs(const std::vector<std::string>& inputs) {
+  if (inputs.empty()) {
+    return keyvi::dictionary::kDefaultJsonFormat;
+  }
+
+  std::vector<keyvi::dictionary::fsa::internal::value_store_t> types;
+  types.reserve(inputs.size());
+  for (const auto& f : inputs) {
+    types.push_back(keyvi::dictionary::DictionaryProperties::FromFile(f).GetValueStoreType());
+  }
+
+  const bool same_format = std::all_of(types.begin(), types.end(), [&types](auto type) { return type == types[0]; });
+  if (same_format && JsonFormatNameOf(types[0])) {
+    return types[0];
+  }
+
+  std::string message = "all inputs must be JSON dictionaries of the same format:";
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    message += "\n  " + inputs[i] + ": " + JsonFormatDescription(types[i]);
+  }
+  throw std::invalid_argument(message);
+}
+
+/** Merges JSON dictionaries in the format of the inputs, all inputs must have the same format. */
+template <keyvi::dictionary::fsa::internal::value_store_t... Types>
+void MergeJsonDictionaries(const std::vector<std::string>& inputs, const keyvi::util::parameters_t& params,
+                           const std::string& output_file, keyvi::dictionary::JsonFormatList<Types...>) {
+  const keyvi::dictionary::fsa::internal::value_store_t type = JsonFormatOfInputs(inputs);
+
+  if (!(MergeIfType<Types>(type, inputs, params, output_file) || ...)) {
+    throw std::invalid_argument("unsupported JSON format: " + JsonFormatDescription(type));  // GCOVR_EXCL_LINE
+  }
+}
+
+int Run(int argc, char** argv) {
   std::vector<std::string> input_files;
   std::string output_file;
 
@@ -93,8 +168,7 @@ int main(int argc, char** argv) {
   p.add("input-file", -1);
 
   boost::program_options::variables_map vm;
-  boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(all_options).run(),
-                                vm);
+  boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(all_options).run(), vm);
   boost::program_options::notify(vm);
 
   // parse positional options
@@ -131,17 +205,10 @@ int main(int argc, char** argv) {
 
     if (vm.count(KEYVIMERGER_INDEX_JSON2_SEGMENTS_OPTION) != 0U) {
       auto merger = keyvi::index::internal::SegmentMergerFactory::CreateJson2SegmentMerger(params);
-      for (const auto& f : inputs) {
-        merger->Add(f);
-      }
-      merger->Merge(output_file);
+      Merge(merger.get(), inputs, output_file);
     } else {
-      keyvi::dictionary::JsonDictionaryMerger jsonDictionaryMerger(params);
-      for (const auto& f : inputs) {
-        jsonDictionaryMerger.Add(f);
-      }
-
-      jsonDictionaryMerger.Merge(output_file);
+      // the format (e.g. JSON or JSON2) of the inputs
+      MergeJsonDictionaries(inputs, params, output_file, keyvi::dictionary::JsonFormats());
     }
 
   } else {
@@ -151,4 +218,13 @@ int main(int argc, char** argv) {
   }
 
   return 0;
+}
+
+int main(int argc, char** argv) {
+  try {
+    return Run(argc, argv);
+  } catch (const std::exception& e) {
+    std::cerr << "ERROR: " << e.what() << '\n';
+    return 1;
+  }
 }
