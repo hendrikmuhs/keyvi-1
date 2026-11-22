@@ -33,6 +33,7 @@
 #include "keyvi/dictionary/fsa/internal/int_value_store.h"
 #include "keyvi/dictionary/fsa/internal/ivalue_store.h"
 #include "keyvi/dictionary/fsa/internal/json_value_store.h"
+#include "keyvi/dictionary/fsa/internal/json_value_store2.h"
 #include "keyvi/dictionary/fsa/internal/sparse_array_persistence.h"
 #include "keyvi/dictionary/fsa/internal/string_value_store.h"
 #include "keyvi/dictionary/secondary_key_dictionary_compiler.h"
@@ -56,9 +57,13 @@ using KeyOnlyDictionaryCompiler = keyvi::dictionary::DictionaryCompiler<dictiona
 
 using JsonDictionaryCompiler = keyvi::dictionary::DictionaryCompiler<dictionary_type_t::JSON>;
 
+using Json2DictionaryCompiler = keyvi::dictionary::DictionaryCompiler<dictionary_type_t::JSON2>;
+
 using StringDictionaryCompiler = keyvi::dictionary::DictionaryCompiler<dictionary_type_t::STRING>;
 
 using JsonDictionaryMerger = keyvi::dictionary::DictionaryMerger<dictionary_type_t::JSON>;
+
+using Json2DictionaryMerger = keyvi::dictionary::DictionaryMerger<dictionary_type_t::JSON2>;
 
 using CompletionDictionaryMerger = keyvi::dictionary::DictionaryMerger<dictionary_type_t::INT_WITH_WEIGHTS>;
 
@@ -69,6 +74,8 @@ using StringDictionaryMerger = keyvi::dictionary::DictionaryMerger<dictionary_ty
 using KeyOnlyDictionaryMerger = keyvi::dictionary::DictionaryMerger<dictionary_type_t::KEY_ONLY>;
 
 using JsonDictionaryIndexCompiler = keyvi::dictionary::DictionaryIndexCompiler<dictionary_type_t::JSON>;
+
+using Json2DictionaryIndexCompiler = keyvi::dictionary::DictionaryIndexCompiler<dictionary_type_t::JSON2>;
 
 // secondary key types
 using SecondaryKeyCompletionDictionaryCompiler =
@@ -83,6 +90,8 @@ using SecondaryKeyKeyOnlyDictionaryCompiler =
     keyvi::dictionary::SecondaryKeyDictionaryCompiler<dictionary_type_t::KEY_ONLY>;
 
 using SecondaryKeyJsonDictionaryCompiler = keyvi::dictionary::SecondaryKeyDictionaryCompiler<dictionary_type_t::JSON>;
+
+using SecondaryKeyJson2DictionaryCompiler = keyvi::dictionary::SecondaryKeyDictionaryCompiler<dictionary_type_t::JSON2>;
 
 using SecondaryKeyStringDictionaryCompiler =
     keyvi::dictionary::SecondaryKeyDictionaryCompiler<dictionary_type_t::STRING>;

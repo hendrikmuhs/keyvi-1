@@ -43,6 +43,7 @@ enum class value_store_t {
   JSON = 5,              //!< JsonValueStore
   INT_WITH_WEIGHTS = 6,  //!< IntInnerWeightsValueStore
   FLOAT_VECTOR = 7,      //!< FloatVectorValueStore
+  JSON2 = 8,             //!< JsonValueStore2
 };
 
 /**
@@ -57,6 +58,7 @@ inline bool ValueStoreHasPersistedProperties(const value_store_t type) {
     case value_store_t::STRING:
     case value_store_t::JSON:
     case value_store_t::FLOAT_VECTOR:
+    case value_store_t::JSON2:
       return true;
     case value_store_t::JSON_DEPRECATED:
       throw std::invalid_argument("Deprecated Value Storage type");
