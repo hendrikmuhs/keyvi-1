@@ -43,6 +43,8 @@
 
 #include "keyvi/dictionary/dictionary_types.h"
 #include "keyvi/dictionary/fsa/internal/constants.h"
+#include "keyvi/index/constants.h"
+#include "keyvi/index/internal/segment_merger_factory.h"
 #include "keyvi/util/configuration.h"
 
 /** Extracts the parameters. */
@@ -78,17 +80,26 @@ int main(int argc, char** argv) {
                                 ->composing(),
                             "An option; format is -p xxx=yyy");
 
+  // index internal options, not shown in the help
+  boost::program_options::options_description hidden("index internal options");
+  hidden.add_options()(KEYVIMERGER_INDEX_JSON2_SEGMENTS_OPTION,
+                       "merge index segments to JSON2, JSON segments get migrated (used by the index)");
+
+  boost::program_options::options_description all_options;
+  all_options.add(description).add(hidden);
+
   // Declare which options are positional
   boost::program_options::positional_options_description p;
   p.add("input-file", -1);
 
   boost::program_options::variables_map vm;
-  boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(description).run(), vm);
+  boost::program_options::store(boost::program_options::command_line_parser(argc, argv).options(all_options).run(),
+                                vm);
   boost::program_options::notify(vm);
 
   // parse positional options
   boost::program_options::store(
-      boost::program_options::command_line_parser(argc, argv).options(description).positional(p).run(), vm);
+      boost::program_options::command_line_parser(argc, argv).options(all_options).positional(p).run(), vm);
   boost::program_options::notify(vm);
   if (vm.count("help") != 0U) {
     std::cout << description;
@@ -118,12 +129,20 @@ int main(int argc, char** argv) {
       params[MEMORY_LIMIT_KEY] = vm["memory-limit"].as<std::string>();
     }
 
-    keyvi::dictionary::JsonDictionaryMerger jsonDictionaryMerger(params);
-    for (const auto& f : inputs) {
-      jsonDictionaryMerger.Add(f);
-    }
+    if (vm.count(KEYVIMERGER_INDEX_JSON2_SEGMENTS_OPTION) != 0U) {
+      auto merger = keyvi::index::internal::SegmentMergerFactory::CreateJson2SegmentMerger(params);
+      for (const auto& f : inputs) {
+        merger->Add(f);
+      }
+      merger->Merge(output_file);
+    } else {
+      keyvi::dictionary::JsonDictionaryMerger jsonDictionaryMerger(params);
+      for (const auto& f : inputs) {
+        jsonDictionaryMerger.Add(f);
+      }
 
-    jsonDictionaryMerger.Merge(output_file);
+      jsonDictionaryMerger.Merge(output_file);
+    }
 
   } else {
     std::cout << "ERROR: arguments wrong or missing." << '\n' << '\n';

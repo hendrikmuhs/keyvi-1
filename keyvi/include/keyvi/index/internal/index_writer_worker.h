@@ -55,6 +55,7 @@
 #include "keyvi/index/internal/merge_job.h"
 #include "keyvi/index/internal/merge_policy_selector.h"
 #include "keyvi/index/internal/segment.h"
+#include "keyvi/index/internal/segment_compiler.h"
 #include "keyvi/index/types.h"
 #include "keyvi/util/active_object.h"
 #include "keyvi/util/configuration.h"
@@ -67,7 +68,7 @@ namespace index {
 namespace internal {
 
 class IndexWriterWorker final {
-  using compiler_t = std::shared_ptr<dictionary::JsonDictionaryIndexCompiler>;
+  using compiler_t = std::shared_ptr<SegmentCompiler>;
   struct IndexPayload {
     explicit IndexPayload(const std::string& index_directory, const keyvi::util::parameters_t& params)
         : external_process_ctx_(),
@@ -444,7 +445,7 @@ class IndexWriterWorker final {
       TRACE("recreate compiler");
       keyvi::util::parameters_t params = keyvi::util::parameters_t{{"memory_limit_mb", "5"}};
 
-      payload->compiler_.reset(new dictionary::JsonDictionaryIndexCompiler(params));
+      payload->compiler_ = SegmentCompiler::Create(payload->settings_.UseJson2Segments(), params);
     }
   }
 

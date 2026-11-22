@@ -35,6 +35,12 @@ static const char INDEX_MAX_SEGMENTS[] = "max_segments";
 static const char SEGMENT_COMPILE_KEY_THRESHOLD[] = "segment_compile_key_threshold";
 static const char SEGMENT_EXTERNAL_MERGE_KEY_THRESHOLD[] = "segment_external_merge_key_threshold";
 static const char MAX_CONCURRENT_MERGES[] = "max_concurrent_merges";
+// value store of new segments: "json" (default) or "json2" (opt-in, JSON segments get migrated when merged)
+static const char SEGMENT_VALUE_STORE[] = "segment_value_store";
+static const char SEGMENT_VALUE_STORE_JSON[] = "json";
+static const char SEGMENT_VALUE_STORE_JSON2[] = "json2";
+// index internal option of keyvimerger: merge index segments to JSON2, migrates JSON segments
+static const char KEYVIMERGER_INDEX_JSON2_SEGMENTS_OPTION[] = "index-json2-segments";
 
 // defaults
 static const size_t DEFAULT_REFRESH_INTERVAL = 1000ul;

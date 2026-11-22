@@ -23,6 +23,7 @@
  *      Author: hendrik
  */
 
+#include <algorithm>
 #include <chrono>  //NOLINT
 #include <cstdlib>
 #include <map>
@@ -56,6 +57,15 @@ class IndexFriend {
   static internal::const_segments_t GetSegments(Index* index) {
     // due to the friend declaration we can not use make_shared in this place
     return index->payload_.Segments();
+  }
+
+  /** the value store types of the current segments */
+  static std::vector<dictionary::fsa::internal::value_store_t> GetSegmentValueStoreTypes(Index* index) {
+    std::vector<dictionary::fsa::internal::value_store_t> types;
+    for (const auto& segment : *GetSegments(index)) {
+      types.push_back(segment->GetDictionaryProperties()->GetValueStoreType());
+    }
+    return types;
   }
 
   static bool Contains(const std::shared_ptr<internal::segment_vec_t>& segments, const std::string& key) {
@@ -430,6 +440,154 @@ BOOST_AUTO_TEST_CASE(segment_invalidation) {
   }
 
   boost::filesystem::remove_all(tmp_path);
+}
+
+namespace {
+
+using dictionary::fsa::internal::value_store_t;
+
+bool AllSegmentsOfType(Index* index, const value_store_t type) {
+  const auto types = unit_test::IndexFriend::GetSegmentValueStoreTypes(index);
+  return !types.empty() && std::all_of(types.begin(), types.end(), [type](value_store_t t) { return t == type; });
+}
+
+void CheckValues(Index* index, const std::map<std::string, std::string>& expected,
+                 const std::vector<std::string>& deleted) {
+  for (const auto& [key, value] : expected) {
+    BOOST_TEST_CONTEXT("key: " << key) {
+      BOOST_REQUIRE(index->Contains(key));
+      BOOST_CHECK_EQUAL(value, (*index)[key]->GetValueAsString());
+    }
+  }
+  for (const auto& key : deleted) {
+    BOOST_CHECK(!index->Contains(key));
+  }
+}
+
+void json2_segments_test(const keyvi::util::parameters_t& params) {
+  auto tmp_path = boost::filesystem::temp_directory_path();
+  tmp_path /= boost::filesystem::unique_path("index-test-temp-index-%%%%-%%%%-%%%%-%%%%");
+
+  keyvi::util::parameters_t json2_params = params;
+  json2_params[SEGMENT_VALUE_STORE] = SEGMENT_VALUE_STORE_JSON2;
+
+  std::map<std::string, std::string> expected;
+  {
+    Index index(tmp_path.string(), json2_params);
+    for (int segment = 0; segment < 3; ++segment) {
+      for (int i = 0; i < 10; ++i) {
+        const std::string key = "key" + std::to_string(segment) + "_" + std::to_string(i);
+        expected[key] = "{\"id\":" + std::to_string(segment * 100 + i) + "}";
+        index.Set(key, expected[key]);
+      }
+      index.Flush();
+    }
+    index.Delete("key1_5");
+    // deletes are applied asynchronously
+    index.Flush();
+    expected.erase("key1_5");
+
+    // new segments are written as JSON2
+    BOOST_CHECK(AllSegmentsOfType(&index, value_store_t::JSON2));
+    CheckValues(&index, expected, {"key1_5"});
+
+    index.ForceMerge(1);
+    BOOST_CHECK(AllSegmentsOfType(&index, value_store_t::JSON2));
+    CheckValues(&index, expected, {"key1_5"});
+  }
+
+  boost::filesystem::remove_all(tmp_path);
+}
+
+void json2_migration_test(const keyvi::util::parameters_t& params) {
+  auto tmp_path = boost::filesystem::temp_directory_path();
+  tmp_path /= boost::filesystem::unique_path("index-test-temp-index-%%%%-%%%%-%%%%-%%%%");
+
+  keyvi::util::parameters_t json2_params = params;
+  json2_params[SEGMENT_VALUE_STORE] = SEGMENT_VALUE_STORE_JSON2;
+
+  std::map<std::string, std::string> expected;
+  auto add_segment = [&expected](Index* index, const std::string& prefix) {
+    for (int i = 0; i < 10; ++i) {
+      const std::string key = prefix + std::to_string(i);
+      expected[key] = "{\"key\":\"" + key + "\",\"n\":[1,2," + std::to_string(i) + "]}";
+      index->Set(key, expected[key]);
+    }
+    index->Flush();
+  };
+
+  // an old index: JSON segments
+  {
+    Index index(tmp_path.string(), params);
+    add_segment(&index, "a");
+    add_segment(&index, "b");
+    add_segment(&index, "c");
+    index.Delete("b3");
+    expected.erase("b3");
+    BOOST_CHECK(AllSegmentsOfType(&index, value_store_t::JSON));
+  }
+
+  // reopen without the setting: nothing changes, merges stay JSON
+  {
+    Index index(tmp_path.string(), params);
+    index.ForceMerge(1);
+    BOOST_CHECK(AllSegmentsOfType(&index, value_store_t::JSON));
+    CheckValues(&index, expected, {"b3"});
+    add_segment(&index, "d");
+    add_segment(&index, "e");
+    BOOST_CHECK(AllSegmentsOfType(&index, value_store_t::JSON));
+  }
+
+  // reopen with JSON2: new segments are JSON2, merges migrate JSON segments
+  {
+    Index index(tmp_path.string(), json2_params);
+    CheckValues(&index, expected, {"b3"});
+    add_segment(&index, "f");
+    const auto types = unit_test::IndexFriend::GetSegmentValueStoreTypes(&index);
+    BOOST_CHECK(types.back() == value_store_t::JSON2);
+
+    index.Delete("e7");
+    expected.erase("e7");
+    index.ForceMerge(1);
+    BOOST_CHECK(AllSegmentsOfType(&index, value_store_t::JSON2));
+    CheckValues(&index, expected, {"b3", "e7"});
+  }
+
+  // setting disabled again: new segments are JSON, merges with JSON2 segments result in JSON2
+  {
+    Index index(tmp_path.string(), params);
+    CheckValues(&index, expected, {"b3", "e7"});
+    add_segment(&index, "g");
+    BOOST_CHECK(unit_test::IndexFriend::GetSegmentValueStoreTypes(&index).back() == value_store_t::JSON);
+
+    index.ForceMerge(1);
+    BOOST_CHECK(AllSegmentsOfType(&index, value_store_t::JSON2));
+    CheckValues(&index, expected, {"b3", "e7"});
+  }
+
+  boost::filesystem::remove_all(tmp_path);
+}
+
+}  // namespace
+
+BOOST_AUTO_TEST_CASE(json2_segments) {
+  json2_segments_test({{"refresh_interval", "100"}, {KEYVIMERGER_BIN, get_keyvimerger_bin()}});
+}
+
+BOOST_AUTO_TEST_CASE(json2_segments_external_merge) {
+  json2_segments_test({{"refresh_interval", "100"},
+                       {KEYVIMERGER_BIN, get_keyvimerger_bin()},
+                       {SEGMENT_EXTERNAL_MERGE_KEY_THRESHOLD, "0"}});
+}
+
+BOOST_AUTO_TEST_CASE(json2_migration) {
+  json2_migration_test({{"refresh_interval", "100"}, {KEYVIMERGER_BIN, get_keyvimerger_bin()}});
+}
+
+BOOST_AUTO_TEST_CASE(json2_migration_external_merge) {
+  json2_migration_test({{"refresh_interval", "100"},
+                        {KEYVIMERGER_BIN, get_keyvimerger_bin()},
+                        {SEGMENT_EXTERNAL_MERGE_KEY_THRESHOLD, "0"}});
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -23,6 +23,7 @@
  *      Author: hendrik
  */
 
+#include <stdexcept>
 #include <string>
 
 #include <boost/test/unit_test.hpp>
@@ -39,6 +40,14 @@ BOOST_AUTO_TEST_CASE(defaultkeyvimergerbin) {
   IndexSettings settings({});
 
   BOOST_CHECK_EQUAL(std::string("keyvimerger"), settings.GetKeyviMergerBin());
+}
+
+BOOST_AUTO_TEST_CASE(segment_value_store) {
+  // JSON2 is opt-in
+  BOOST_CHECK(!IndexSettings({}).UseJson2Segments());
+  BOOST_CHECK(!IndexSettings({{SEGMENT_VALUE_STORE, SEGMENT_VALUE_STORE_JSON}}).UseJson2Segments());
+  BOOST_CHECK(IndexSettings({{SEGMENT_VALUE_STORE, SEGMENT_VALUE_STORE_JSON2}}).UseJson2Segments());
+  BOOST_CHECK_THROW(IndexSettings({{SEGMENT_VALUE_STORE, "string"}}), std::invalid_argument);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

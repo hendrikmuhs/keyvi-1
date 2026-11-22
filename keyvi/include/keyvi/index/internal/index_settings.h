@@ -24,6 +24,7 @@
 #ifndef KEYVI_INDEX_INTERNAL_INDEX_SETTINGS_H_
 #define KEYVI_INDEX_INTERNAL_INDEX_SETTINGS_H_
 
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -75,6 +76,15 @@ class IndexSettings final {
     } else {
       settings_[SEGMENT_EXTERNAL_MERGE_KEY_THRESHOLD] = DEFAULT_EXTERNAL_MERGE_KEY_THRESHOLD;
     }
+    if (params.count(SEGMENT_VALUE_STORE)) {
+      const std::string& value_store = params.at(SEGMENT_VALUE_STORE);
+      if (value_store != SEGMENT_VALUE_STORE_JSON && value_store != SEGMENT_VALUE_STORE_JSON2) {
+        throw std::invalid_argument(std::string("invalid ") + SEGMENT_VALUE_STORE + ": " + value_store);
+      }
+      settings_[SEGMENT_VALUE_STORE] = value_store;
+    } else {
+      settings_[SEGMENT_VALUE_STORE] = std::string(SEGMENT_VALUE_STORE_JSON);
+    }
   }
 
   const std::string& GetKeyviMergerBin() const { return std::get<std::string>(settings_.at(KEYVIMERGER_BIN)); }
@@ -91,6 +101,11 @@ class IndexSettings final {
 
   const size_t GetSegmentExternalMergeKeyThreshold() const {
     return std::get<size_t>(settings_.at(SEGMENT_EXTERNAL_MERGE_KEY_THRESHOLD));
+  }
+
+  /** Whether new segments are written as JSON2 (opt-in), merges migrate JSON segments to JSON2. */
+  bool UseJson2Segments() const {
+    return std::get<std::string>(settings_.at(SEGMENT_VALUE_STORE)) == SEGMENT_VALUE_STORE_JSON2;
   }
 
  private:

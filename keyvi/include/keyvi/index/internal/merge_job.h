@@ -36,6 +36,7 @@
 #include "keyvi/dictionary/fsa/internal/sparse_array_persistence.h"
 #include "keyvi/index/internal/index_settings.h"
 #include "keyvi/index/internal/segment.h"
+#include "keyvi/index/internal/segment_merger_factory.h"
 
 // #define ENABLE_TRACING
 #include "keyvi/dictionary/util/trace.h"
@@ -87,6 +88,15 @@ class MergeJob final {
       job_size += segment->GetDictionaryProperties()->GetNumberOfKeys();
     }
 
+    // JSON2 if enabled or if any input is JSON2 already (e.g. the setting has been disabled again),
+    // JSON segments get migrated
+    merge_to_json2_ = payload_.settings_.UseJson2Segments();
+    for (const segment_t& segment : payload_.segments_) {
+      if (segment->GetDictionaryProperties()->GetValueStoreType() == dictionary::fsa::internal::value_store_t::JSON2) {
+        merge_to_json2_ = true;
+      }
+    }
+
     if (force_external_merge == false && job_size < payload_.settings_.GetSegmentExternalMergeKeyThreshold()) {
       DoInternalMerge();
     } else {
@@ -130,6 +140,7 @@ class MergeJob final {
  private:
   MergeJobPayload payload_;
   size_t id_;
+  bool merge_to_json2_ = false;
   std::shared_ptr<boost::process::v2::process> external_process_;
   std::thread internal_merge_;
 
@@ -142,12 +153,19 @@ class MergeJob final {
 
         // todo: make this configurable
         params[MEMORY_LIMIT_KEY] = "5242880";
-        keyvi::dictionary::JsonDictionaryMerger jsonDictionaryMerger(params);
-        for (const segment_t& s : payload_.segments_) {
-          jsonDictionaryMerger.Add(s->GetDictionaryPath().string());
+        if (merge_to_json2_) {
+          auto merger = SegmentMergerFactory::CreateJson2SegmentMerger(params);
+          for (const segment_t& s : payload_.segments_) {
+            merger->Add(s->GetDictionaryPath().string());
+          }
+          merger->Merge(payload_.output_filename_.string());
+        } else {
+          keyvi::dictionary::JsonDictionaryMerger jsonDictionaryMerger(params);
+          for (const segment_t& s : payload_.segments_) {
+            jsonDictionaryMerger.Add(s->GetDictionaryPath().string());
+          }
+          jsonDictionaryMerger.Merge(payload_.output_filename_.string());
         }
-
-        jsonDictionaryMerger.Merge(payload_.output_filename_.string());
         payload_.exit_code_ = 0;
       } catch (const std::exception& e) {
         TRACE("internal merge failed with: %s", e.what());
@@ -171,6 +189,11 @@ class MergeJob final {
 
     args.push_back("-m");
     args.push_back("5242880");
+
+    if (merge_to_json2_) {
+      // index internal option of keyvimerger
+      args.push_back(std::string("--") + KEYVIMERGER_INDEX_JSON2_SEGMENTS_OPTION);
+    }
 
     for (auto s : payload_.segments_) {
       args.push_back("-i");

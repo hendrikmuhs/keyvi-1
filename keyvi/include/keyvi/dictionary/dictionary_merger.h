@@ -32,6 +32,7 @@
 #include <memory>
 #include <queue>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -51,7 +52,37 @@
 #include "keyvi/dictionary/util/trace.h"
 
 namespace keyvi {
+namespace index {
+namespace internal {
+class SegmentMergerFactory;
+} /* namespace internal */
+} /* namespace index */
+
 namespace dictionary {
+
+/**
+ * Key (passkey idiom) that allows a merger to migrate inputs of a different value store type, e.g. JSON to JSON2.
+ *
+ * Migration is only available for merging index segments, not for general merge usage: only the index
+ * segment merger factory can create the key.
+ */
+class ValueStoreMigration final {
+ private:
+  // user-provided (not defaulted), otherwise aggregate initialization would bypass the private constructor
+  ValueStoreMigration() {}
+
+  friend class keyvi::index::internal::SegmentMergerFactory;
+};
+
+namespace detail {
+/** Whether a value store merger can migrate inputs of other value store types (see ValueStoreMigration). */
+template <typename T, typename = void>
+struct supports_migration : std::false_type {};
+
+template <typename T>
+struct supports_migration<T, std::void_t<decltype(T::kSupportsMigration)>> : std::bool_constant<T::kSupportsMigration> {
+};
+} /* namespace detail */
 
 /**
  * Exception class for dictionary merger
@@ -88,6 +119,17 @@ class DictionaryMerger final {
     append_merge_ = MERGE_APPEND == keyvi::util::mapGet<std::string>(params_, MERGE_MODE, "");
   }
 
+  /**
+   * Instantiate a dictionary merger that migrates inputs of other value store types (index segments only).
+   *
+   * @params params merger parameters
+   * @params migration key, only available for merging index segments
+   */
+  DictionaryMerger(const parameters_t& params, const ValueStoreMigration& /* migration */) : DictionaryMerger(params) {
+    static_assert(detail::supports_migration<ValueStoreMergeT>::value, "value store does not support migration");
+    allow_migration_ = true;
+  }
+
   void Add(const std::string& filename) {
     if (std::count(inputFiles_.begin(), inputFiles_.end(), filename)) {
       throw std::invalid_argument("File is added already: " + filename);
@@ -102,13 +144,25 @@ class DictionaryMerger final {
       fsa.reset(new fsa::Automata(filename));
     }
 
-    if (fsa->GetValueStoreType() != ValueStoreMergeT::GetValueStoreType()) {
-      throw std::invalid_argument("Dictionaries must have the same type.");
+    const bool migrate = fsa->GetValueStoreType() != ValueStoreMergeT::GetValueStoreType();
+    if (migrate) {
+      if (!CanMigrate(fsa->GetValueStoreType())) {
+        throw std::invalid_argument("Dictionaries must have the same type.");
+      }
+      if (append_merge_) {
+        throw std::invalid_argument("append merge can not migrate value store types, use the default merge mode");
+      }
     }
 
     // check if value stores are compatible, TODO: how to check for append merge?
-    if (!append_merge_ && dicts_to_merge_.size() > 0) {
-      dicts_to_merge_[0]->GetValueStore()->CheckCompatibility(*(fsa->GetValueStore()));
+    // inputs that get migrated are checked by the value store merger
+    if (!append_merge_ && !migrate) {
+      for (const auto& other : dicts_to_merge_) {
+        if (other->GetValueStoreType() == fsa->GetValueStoreType()) {
+          other->GetValueStore()->CheckCompatibility(*(fsa->GetValueStore()));
+          break;
+        }
+      }
     }
 
     // check whether dictionary is completely empty
@@ -178,6 +232,14 @@ class DictionaryMerger final {
   parameters_t params_;
   std::string manifest_ = std::string();
   MergeStats stats_;
+  bool allow_migration_ = false;
+
+  bool CanMigrate(const fsa::internal::value_store_t input_type) const {
+    if constexpr (detail::supports_migration<ValueStoreMergeT>::value) {
+      return allow_migration_ && ValueStoreMergeT::CanMigrateFrom(input_type);
+    }
+    return false;
+  }
 
   size_t GetTotalSparseArraySize() const {
     size_t sparse_array_size_sum = 0;
@@ -237,9 +299,16 @@ class DictionaryMerger final {
         // get the weight value, for now simple: does not require access to the
         // value store itself
         handle.weight_ = value_store->GetMergeWeight(segment_it.entryIterator().GetValueId());
-        handle.value_idx_ =
-            value_store->AddValueMerge(segment_it.entryIterator().GetFsa()->GetValueStore()->GetValueStorePayload(),
-                                       segment_it.entryIterator().GetValueId(), &handle.no_minimization_);
+        if constexpr (detail::supports_migration<ValueStoreMergeT>::value) {
+          // the value store needs to know the input (type) of the value
+          handle.value_idx_ = value_store->AddValueMerge(
+              segment_it.segmentIndex(), segment_it.entryIterator().GetFsa()->GetValueStore()->GetValueStorePayload(),
+              segment_it.entryIterator().GetValueId(), &handle.no_minimization_);
+        } else {
+          handle.value_idx_ =
+              value_store->AddValueMerge(segment_it.entryIterator().GetFsa()->GetValueStore()->GetValueStorePayload(),
+                                         segment_it.entryIterator().GetValueId(), &handle.no_minimization_);
+        }
 
         TRACE("Add key: %s", top_key.c_str());
         ++stats_.number_of_keys_;
